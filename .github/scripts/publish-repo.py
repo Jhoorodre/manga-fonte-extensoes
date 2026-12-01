@@ -459,8 +459,8 @@ def main():
     )
 
     index = index_pb2.Index(
-        name="Project Nox",
-        badgeLabel="NOX",
+        name="Project Nox Mangá",
+        badgeLabel="Nox Mangá",
         signingKey="144f44e865cbfae6bde110489ef7ec142f0b1681f627a093a218650e21db5dad",
         contact=index_pb2.Contact(
             website="https://projectnox-org.github.io/",
