@@ -11,13 +11,6 @@
       ],
       "upstream_ref": "3d10cf18f29fa561364c51a82e153362402faee8"
     },
-    "bfang": {
-      "units": [
-        "src/vi/moetruyen",
-        "src/vi/tuitruyen"
-      ],
-      "upstream_ref": "upstream/main"
-    },
     "madara": {
       "patch_base": "8d597e1bdbb0d9d961d941128703eaeb4bc8d1e3",
       "reason": "functional conflict: lib-multisrc/madara/src/eu/kanade/tachiyomi/multisrc/madara/MadaraBase.kt",
