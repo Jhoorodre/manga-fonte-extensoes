@@ -9,7 +9,7 @@
         "src/pt/mangasbrasuka",
         "src/pt/mugiwarasoficial"
       ],
-      "upstream_ref": "df27a074c3eedbfb094ea5c332980640f6e02222"
+      "upstream_ref": "7b78d8690cc62af630df1861ce8c2a92c127b20e"
     },
     "madara": {
       "patch_base": "8d597e1bdbb0d9d961d941128703eaeb4bc8d1e3",
@@ -261,7 +261,7 @@
         "src/vi/truyentuoitho",
         "src/zh/bakamh"
       ],
-      "upstream_ref": "df27a074c3eedbfb094ea5c332980640f6e02222"
+      "upstream_ref": "7b78d8690cc62af630df1861ce8c2a92c127b20e"
     }
   }
 }
