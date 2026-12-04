@@ -6,14 +6,14 @@ plugins {
 
 keiyoushi {
     name = "ThienThaiTruyen"
-    versionCode = 12
+    versionCode = 13
     contentWarning = ContentWarning.NSFW
     libVersion = "1.6"
 
     source {
         lang = "vi"
         baseUrl {
-            custom("https://thienthaitruyen16.com")
+            custom("https://thienthaitruyen17.com")
         }
     }
 
