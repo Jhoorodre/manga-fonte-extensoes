@@ -6,9 +6,14 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.preference.Preference
@@ -34,6 +39,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import java.io.IOException
 import java.util.concurrent.Executors
+
+private const val LOGIN_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
 @Source
 abstract class ArgosScan :
@@ -216,14 +224,50 @@ abstract class ArgosScan :
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
         webView.settings.databaseEnabled = true
+        webView.settings.useWideViewPort = true
+        webView.settings.loadWithOverviewMode = true
+        webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        // Discord answers a bare WebView with a blank page: its UA carries the "; wv" marker and
+        // "Version/4.0". This is a real login inside a real WebView, so it presents a browser UA.
+        webView.settings.userAgentString = LOGIN_USER_AGENT
+        // The OAuth flow opens the consent page in a popup; without multi-window support that popup
+        // is dropped silently and the dialog stays on a blank page.
+        webView.settings.setSupportMultipleWindows(true)
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
-        webView.webChromeClient = WebChromeClient()
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+                // Load the popup's first URL in the visible WebView instead of a hidden window.
+                val popup = WebView(view.context)
+                popup.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                        webView.loadUrl(request.url.toString())
+                        popup.destroy()
+                        return true
+                    }
+                }
+                (resultMsg.obj as WebView.WebViewTransport).webView = popup
+                resultMsg.sendToTarget()
+                return true
+            }
+        }
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView, url: String) {
                 val host = Uri.parse(url).host
                 if (host == "discord.com" || host == "www.discord.com") visitedDiscord = true
                 if (host == "argoscomics.online" || host == "www.argoscomics.online") validateReturn()
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) {
+                    System.err.println("[ArgosScan] login: ${error.errorCode} ${error.description} ${request.url}")
+                }
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+                if (request.isForMainFrame) {
+                    System.err.println("[ArgosScan] login: HTTP ${errorResponse.statusCode} ${request.url}")
+                }
             }
         }
         dialog.setContentView(webView, ViewGroup.LayoutParams(-1, -1))
@@ -235,6 +279,7 @@ abstract class ArgosScan :
             }
         }
         dialog.show()
+        dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         webView.loadUrl("$siteUrl/login")
     }
 
