@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 import index_pb2
-from github_utils import REPO_NAME, load_protected_units, run_gh
+from github_utils import REPO_NAME, load_deferred_publish_overrides, run_gh
 from google.protobuf import json_format
 from legacy_index import update_legacy_index
 
@@ -89,12 +89,11 @@ def load_locked_deferred_packages(remote_exts: dict[str, index_pb2.Extension]) -
     if not isinstance(themes, dict):
         return set()
     locked: set[str] = set()
-    protected = load_protected_units()
     for entry in themes.values():
         if not isinstance(entry, dict):
             continue
         for unit in entry.get("units", []):
-            if isinstance(unit, str) and unit.startswith("src/") and unit not in protected:
+            if isinstance(unit, str) and unit.startswith("src/"):
                 mod = unit.removeprefix("src/").replace("/", ".")
                 locked.update(resolve_module_to_packages(mod, remote_exts))
     return locked
@@ -204,6 +203,15 @@ def validate_catalogs_consistency(
     print("CROSS_CATALOG_CONSISTENCY_CHECK=PASS")
 
 
+def load_override_packages(remote_exts: dict[str, index_pb2.Extension]) -> set[str]:
+    """Packages explicitly allowed to publish while their theme migration is deferred."""
+    packages: set[str] = set()
+    for unit in load_deferred_publish_overrides(SOURCE_DIR):
+        if unit.startswith("src/"):
+            packages.update(resolve_module_to_packages(unit.removeprefix("src/").replace("/", "."), remote_exts))
+    return packages
+
+
 def main():
     to_delete: list[str] = json.loads(sys.argv[1])
     current_sha = sys.argv[2]
@@ -233,6 +241,7 @@ def main():
 
     remote_extensions = canonical_remote
     locked_packages = load_locked_deferred_packages(canonical_remote)
+    publish_locked_packages = locked_packages - load_override_packages(canonical_remote)
     preserved_orphan_packages = load_preserved_orphan_packages(canonical_remote)
 
     deleted_packages: set[str] = set()
@@ -269,7 +278,7 @@ def main():
             info = json.load(f)
 
         package_name = info["packageName"]
-        if package_name in locked_packages:
+        if package_name in publish_locked_packages:
             print(f"LOCKED_DEFERRED_PUBLISH_BLOCKED={package_name}")
             continue
         if package_name in new_by_package:

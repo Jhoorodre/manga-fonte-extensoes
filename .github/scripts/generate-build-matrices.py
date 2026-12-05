@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import NoReturn
 
-from github_utils import load_protected_units
+from github_utils import load_deferred_publish_overrides
 
 EXTENSION_REGEX = re.compile(r"^src/(?P<lang>\w+)/(?P<extension>\w+)")
 MULTISRC_LIB_REGEX = re.compile(r"^lib-multisrc/(?P<multisrc>\w+)")
@@ -59,7 +59,7 @@ def load_preserved_orphan_units() -> set[str]:
 
 
 def _filter_locked_units(modules: set[str] | list[str], deleted: set[str] | list[str]) -> tuple[list[str], list[str]]:
-    locked = load_deferred_locked_units() - load_protected_units()
+    locked = load_deferred_locked_units() - load_deferred_publish_overrides()
     preserved_orphans = load_preserved_orphan_units()
     locked_gradle = {f":{u.replace('/', ':')}" for u in locked}
     locked_pkgs = {u.removeprefix("src/").replace("/", ".") for u in locked} | preserved_orphans

@@ -1,0 +1,3 @@
+# Units allowed to build and publish while their theme migration is deferred.
+# Remove a line once its theme migration is proven.
+src/pt/portalyaoi

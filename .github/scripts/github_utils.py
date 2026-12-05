@@ -7,14 +7,14 @@ RETRY_ATTEMPTS = 4
 RETRY_BASE_DELAY = 60
 
 
-def load_protected_units() -> set[str]:
-    """Nox-owned units whose divergence from upstream is expected, so deferrals must not lock them."""
-    protected_file = Path(".github/nox-protected.txt")
-    if not protected_file.is_file():
+def load_deferred_publish_overrides(root: Path | None = None) -> set[str]:
+    """Units explicitly allowed to build and publish while their theme migration is deferred."""
+    overrides_file = (root or Path.cwd()) / ".github" / "deferred-publish-overrides.txt"
+    if not overrides_file.is_file():
         return set()
     return {
         line.strip()
-        for line in protected_file.read_text("utf-8").splitlines()
+        for line in overrides_file.read_text("utf-8").splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     }
 
