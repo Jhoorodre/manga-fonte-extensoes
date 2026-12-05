@@ -322,6 +322,50 @@ class PortalYaoiTest {
     }
 
     @Test
+    fun test17_decodesStreamTokenImages() {
+        val key = "cb45eaf593ce2ed5ba112035416e8f3e974c280272515aca403d542d3eedb282"
+        val token = "Ii1XXC1yYDFxbiRiWSEtWBokX2d0cDRtcnMwGmghbWGMiX04lS2KlJE0eXgvIxkmamgzF2tXamJ1GyIaGoQlGHJpbWcaGRltdG4XYWgbK3MtK3R1NhgaHjAeMhtlJlchK2poZVd0W3Rcc3E1HGhpZlpsaCs="
+        assertEquals(
+            "https://cdn.portalyaoi.com/file/LERBL.COM/WP-manga/data/manga_6380befcdcddc/capitulo-102-6-aviso-de-retorno/001.webp",
+            PortalYaoi.decodeStreamToken(token, key),
+        )
+        assertEquals("", PortalYaoi.decodeStreamToken(token, ""))
+    }
+
+    @Test
+    fun test18_pageListParse_decodesStreamTokenChapterImages() {
+        val token = "Ii1XXC1yYDFxbiRiWSEtWBokX2d0cDRtcnMwGmghbWGMiX04lS2KlJE0eXgvIxkmamgzF2tXamJ1GyIaGoQlGHJpbWcaGRltdG4XYWgbK3MtK3R1NhgaHjAeMhtlJlchK2poZVd0W3Rcc3E1HGhpZlpsaCs="
+        val html = """
+            <html>
+            <head>
+                <script>
+                    var _t0 = "cb45eaf593ce2ed5";
+                    var _t1 = "ba112035416e8f3e";
+                    var _t2 = "974c280272515aca";
+                    var _t3 = "403d542d3eedb282";
+                    function _getPKey() { return _t0 + _t1 + _t2 + _t3; }
+                </script>
+            </head>
+            <body>
+                <div class="reading-content">
+                    <div class="page-break">
+                        <img class="wp-manga-chapter-img" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-stream-token="$token" />
+                    </div>
+                </div>
+            </body>
+            </html>
+        """.trimIndent()
+        val doc = Jsoup.parse(html, "https://portalyaoi.com/manga/jinx/capitulo-102-6-aviso-de-retorno/")
+        val pages = PortalYaoi.parsePagesFromDocument(doc)
+
+        assertEquals(1, pages.size)
+        assertEquals(
+            "https://cdn.portalyaoi.com/file/LERBL.COM/WP-manga/data/manga_6380befcdcddc/capitulo-102-6-aviso-de-retorno/001.webp",
+            pages[0].imageUrl,
+        )
+    }
+
+    @Test
     fun test16_firewallBlockIsNotReportedAsASolvableChallenge() {
         // Captured from the site: the WAF answers the injected X-Requested-With header with this page.
         val html = """

@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.extension.pt.portalyaoi
 
-import android.app.Application
 import eu.kanade.tachiyomi.multisrc.madara.MadaraNoAjax
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SManga
@@ -11,8 +10,6 @@ import okhttp3.Headers
 import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 import java.net.Inet4Address
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -35,33 +32,88 @@ abstract class PortalYaoi : MadaraNoAjax() {
         // Android injects `X-Requested-With: <app id>` in every WebView navigation and this site's
         // firewall answers that with the hard block page, so the rule must exist before the pass.
         WebViewOriginHeader.ensure(baseUrl)
+        // The host interceptor opens a WebView on the engine's default UA, which is exactly the
+        // signature Cloudflare hard-blocks here, so it can never finish. Ours solves the challenge
+        // with the same UA OkHttp uses, which also makes the issued cf_clearance reusable.
+        interceptors().removeAll { it.javaClass.simpleName == "CloudflareInterceptor" }
+        addInterceptor(PortalYaoiChallengeInterceptor())
     }
 
     override fun Headers.Builder.configureHeaders() = apply {
         WebViewOriginHeader.ensure(baseUrl)
         // Same header, same rule: OkHttp must not reintroduce what the WebView rule strips.
         removeAll("X-Requested-With")
-        // The Cloudflare interceptor solves the challenge inside an Android WebView, and `cf_clearance`
-        // is bound to the User-Agent that solved it. Claiming a desktop Chrome here made the two halves
-        // disagree: the WebView is Android Chromium, and a Chrome/124 UA with no client hints is a
-        // combination no real browser sends. This uses the engine's own string for both.
-        set("User-Agent", browserUserAgent())
+        // Measured on the device (2026-12-05): a UA carrying the WebView markers "; wv" and
+        // "Version/4.0" gets Cloudflare's hard "You are unable to access" block, while a plain mobile
+        // Chrome UA gets the ordinary solvable "Just a moment..." challenge. The engine's own string
+        // is therefore the one value that must never be sent.
+        set("User-Agent", BROWSER_USER_AGENT)
         set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
         set("Accept-Language", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7")
     }
 
-    private fun browserUserAgent(): String = runCatching {
-        android.webkit.WebSettings.getDefaultUserAgent(Injekt.get<Application>())
-    }.getOrDefault(FALLBACK_USER_AGENT)
-
     override fun parseArchive(document: Document): List<SManga> {
         ensureNotChallenged(document)
-        return super.parseArchive(document)
+        val items = document.select("div.manga-item")
+        // The site moved to a custom listing grid; the stock Madara card selectors match nothing.
+        if (items.isEmpty()) return super.parseArchive(document)
+        return items.mapNotNull { item ->
+            val titleLink = item.selectFirst("h3.manga-title a") ?: item.selectFirst("a.manga-thumbnail") ?: return@mapNotNull null
+            val href = titleLink.absUrl("href").ifBlank { titleLink.attr("href") }
+            if (href.isBlank()) return@mapNotNull null
+            val cover = item.selectFirst("img.manga-thumbnail-img") ?: item.selectFirst("img")
+            SManga.create().apply {
+                setUrlWithoutDomain(href)
+                title = item.selectFirst("h3.manga-title a")?.text()?.trim()
+                    ?.takeIf { it.isNotEmpty() } ?: titleLink.attr("title").trim()
+                thumbnail_url = cover?.let { img ->
+                    img.absUrl("src").ifBlank { img.absUrl("data-src") }.ifBlank { img.attr("src") }
+                }
+            }
+        }.distinctBy { it.url }
+    }
+
+    // The site's theme renamed the chapter row; the rest of Madara's chapter parsing already fits.
+    override fun chapterListSelector(): String = "li.c-manga-chapter"
+
+    override fun parseDetails(document: Document, id: String, preserveUrl: String?): SManga {
+        val heroTitle = document.selectFirst("h1.manga-hero-title") ?: return super.parseDetails(document, id, preserveUrl)
+        ensureNotChallenged(document)
+        val location = document.location()
+        return SManga.create().apply {
+            url = preserveUrl?.takeIf { path -> path.any { !it.isDigit() } }
+                ?: location.substringAfter(baseUrl).trimEnd('/').ifBlank { "/manga/$id" }
+            title = heroTitle.text().trim()
+            author = document.select(".manga-hero-author .author-name a").eachText()
+                .map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(", ").ifBlank { null }
+            artist = document.select(".brand-badge.badge-artist a").eachText()
+                .map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(", ").ifBlank { null }
+            description = document.selectFirst(".manga-hero-synopsis-box")?.text()?.trim()?.ifBlank { null }
+            genre = document.select("a[href*='/genero/']").eachText()
+                .map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(", ").ifBlank { null }
+            val badge = document.selectFirst(".brand-badge.badge-status")?.text().orEmpty()
+            status = when {
+                badge.contains("Lançamento", true) || badge.contains("Lancamento", true) -> SManga.ONGOING
+                badge.contains("Completo", true) -> SManga.COMPLETED
+                badge.contains("Hiato", true) -> SManga.ON_HIATUS
+                badge.contains("Cancelado", true) -> SManga.CANCELLED
+                else -> SManga.UNKNOWN
+            }
+            thumbnail_url = document.selectFirst("meta[property=og:image]")?.attr("content")
+        }
     }
 
     public override fun parsePages(document: Document): List<Page> {
         ensureNotChallenged(document)
-        return parsePagesFromDocument(document)
+        val pages = parsePagesFromDocument(document)
+        if (pages.isEmpty()) {
+            System.err.println(
+                "[PortalYaoi] pages=0 html=${document.html().length} at=${document.location()} " +
+                    "streamToken=${document.selectFirst("img[data-stream-token]") != null} " +
+                    "key=${extractStreamKey(document).isNotEmpty()}",
+            )
+        }
+        return pages
     }
 
     // A managed challenge answers HTTP 403 with a 5 KB page, so the parser used to read zero cards and
@@ -75,6 +127,9 @@ abstract class PortalYaoi : MadaraNoAjax() {
 
     override fun imageFromElement(element: Element): String? {
         val url = when {
+            element.hasAttr("data-stream-token") -> {
+                decodeStreamToken(element.attr("data-stream-token"), extractStreamKey(element.ownerDocument()))
+            }
             element.hasAttr("data-py-vnode") -> {
                 val key = extractVnodeKey(element.ownerDocument())
                 decodePyVnode(element.attr("data-py-vnode"), key)
@@ -106,8 +161,9 @@ abstract class PortalYaoi : MadaraNoAjax() {
         const val DEFAULT_NODE_KEY = "8a4346524681d2d9322f02ebb94cf4bd7f4f57f1811d326936efc760cf140a88"
         const val DEFAULT_VNODE_KEY = "ec348a190c6be32a50747ae7be0dcbdda3da8e0bd3a0b76bf1a4bfa3b0dc3903"
 
-        // Used only when the WebView engine cannot answer (JVM tests, stub environment).
-        private const val FALLBACK_USER_AGENT =
+        // A Chrome-for-Android UA: identical to the WebView engine's string minus the "; wv" marker and
+        // "Version/4.0", which are exactly what the site's firewall turns into the hard block.
+        const val BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
         const val CLOUDFLARE_CHALLENGE_MESSAGE = "O Portal Yaoi está pedindo a verificação do Cloudflare. " +
@@ -168,6 +224,37 @@ abstract class PortalYaoi : MadaraNoAjax() {
             return DEFAULT_VNODE_KEY
         }
 
+        private val STREAM_KEY_REGEX = """var\s+_t([0-3])\s*=\s*["']([0-9a-fA-F]+)["']""".toRegex()
+
+        fun extractStreamKey(document: Document?): String {
+            if (document == null) return ""
+            for (element in document.select("script:containsData(_t0)")) {
+                val map = STREAM_KEY_REGEX.findAll(element.data())
+                    .associate { it.groupValues[1] to it.groupValues[2] }
+                val parts = (0..3).map { map[it.toString()] }
+                if (parts.all { it != null }) {
+                    return parts.joinToString("") { it.orEmpty() }
+                }
+            }
+            return ""
+        }
+
+        fun decodeStreamToken(value: String, key: String): String {
+            if (value.isBlank() || key.isEmpty()) return ""
+            return runCatching {
+                val raw = try {
+                    java.util.Base64.getDecoder().decode(value.trim())
+                } catch (_: Throwable) {
+                    android.util.Base64.decode(value.trim(), android.util.Base64.DEFAULT)
+                }
+                val out = ByteArray(raw.size) { i ->
+                    val shifted = ((raw[i].toInt() and 0xFF) - 23) and 0xFF
+                    (shifted xor key[i % key.length].code).toByte()
+                }
+                String(out, Charsets.UTF_8).trim()
+            }.getOrDefault("")
+        }
+
         fun decodePyVnode(value: String, key: String = DEFAULT_VNODE_KEY): String {
             if (value.isBlank()) return ""
             return runCatching {
@@ -221,6 +308,19 @@ abstract class PortalYaoi : MadaraNoAjax() {
         }
 
         fun parsePagesFromDocument(document: Document): List<Page> {
+            // The site replaces chapter images with a 1x1 gif plus `data-stream-token`; the real URL is
+            // base64 → (-23) → XOR with the per-page `_t0.._t3` key that the inline script publishes.
+            val streamImgs = document.select(".wp-manga-chapter-img[data-stream-token]")
+            if (streamImgs.isNotEmpty()) {
+                val key = extractStreamKey(document)
+                return streamImgs.mapIndexedNotNull { index, element ->
+                    val realUrl = decodeStreamToken(element.attr("data-stream-token"), key)
+                    realUrl.takeUnless { it.isBlank() || it.startsWith("data:") }?.let {
+                        Page(index, document.location(), it)
+                    }
+                }
+            }
+
             val vnodeImgs = document.select(".wp-manga-chapter-img[data-py-vnode]")
             if (vnodeImgs.isNotEmpty()) {
                 val key = extractVnodeKey(document)
