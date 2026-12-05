@@ -1,7 +1,9 @@
 package eu.kanade.tachiyomi.extension.pt.portalyaoi
 
+import android.app.Application
 import eu.kanade.tachiyomi.multisrc.madara.MadaraNoAjax
 import eu.kanade.tachiyomi.source.model.Page
+import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
 import keiyoushi.network.rateLimit
 import okhttp3.Dns
@@ -9,6 +11,8 @@ import okhttp3.Headers
 import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import java.net.Inet4Address
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -27,15 +31,45 @@ abstract class PortalYaoi : MadaraNoAjax() {
     }.dns { hostname ->
         val addresses = Dns.SYSTEM.lookup(hostname)
         addresses.sortedBy { it !is Inet4Address }
+    }.apply {
+        // Android injects `X-Requested-With: <app id>` in every WebView navigation and this site's
+        // firewall answers that with the hard block page, so the rule must exist before the pass.
+        WebViewOriginHeader.ensure(baseUrl)
     }
 
     override fun Headers.Builder.configureHeaders() = apply {
-        set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+        WebViewOriginHeader.ensure(baseUrl)
+        // Same header, same rule: OkHttp must not reintroduce what the WebView rule strips.
+        removeAll("X-Requested-With")
+        // The Cloudflare interceptor solves the challenge inside an Android WebView, and `cf_clearance`
+        // is bound to the User-Agent that solved it. Claiming a desktop Chrome here made the two halves
+        // disagree: the WebView is Android Chromium, and a Chrome/124 UA with no client hints is a
+        // combination no real browser sends. This uses the engine's own string for both.
+        set("User-Agent", browserUserAgent())
         set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
         set("Accept-Language", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7")
     }
 
-    public override fun parsePages(document: Document): List<Page> = parsePagesFromDocument(document)
+    private fun browserUserAgent(): String = runCatching {
+        android.webkit.WebSettings.getDefaultUserAgent(Injekt.get<Application>())
+    }.getOrDefault(FALLBACK_USER_AGENT)
+
+    override fun parseArchive(document: Document): List<SManga> {
+        ensureNotChallenged(document)
+        return super.parseArchive(document)
+    }
+
+    public override fun parsePages(document: Document): List<Page> {
+        ensureNotChallenged(document)
+        return parsePagesFromDocument(document)
+    }
+
+    // A managed challenge answers HTTP 403 with a 5 KB page, so the parser used to read zero cards and
+    // report "nenhum encontrado". Failing loudly tells the user to solve the check in the WebView.
+    private fun ensureNotChallenged(document: Document) {
+        if (isCloudflareWafBlock(document)) throw Exception(CLOUDFLARE_WAF_BLOCK_MESSAGE)
+        if (isCloudflareChallenge(document)) throw Exception(CLOUDFLARE_CHALLENGE_MESSAGE)
+    }
 
     open fun pageListParse(document: Document): List<Page> = parsePagesFromDocument(document)
 
@@ -71,6 +105,40 @@ abstract class PortalYaoi : MadaraNoAjax() {
     companion object {
         const val DEFAULT_NODE_KEY = "8a4346524681d2d9322f02ebb94cf4bd7f4f57f1811d326936efc760cf140a88"
         const val DEFAULT_VNODE_KEY = "ec348a190c6be32a50747ae7be0dcbdda3da8e0bd3a0b76bf1a4bfa3b0dc3903"
+
+        // Used only when the WebView engine cannot answer (JVM tests, stub environment).
+        private const val FALLBACK_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
+        const val CLOUDFLARE_CHALLENGE_MESSAGE = "O Portal Yaoi está pedindo a verificação do Cloudflare. " +
+            "Abra a página no WebView do Mihon (menu da extensão → Abrir no WebView), " +
+            "conclua a verificação e tente novamente."
+
+        // A firewall block is not a challenge: reloading or solving anything does not clear it.
+        const val CLOUDFLARE_WAF_BLOCK_MESSAGE = "O Portal Yaoi recusou a conexão no firewall do Cloudflare " +
+            "(bloqueio, não verificação). Atualize o Android System WebView e tente novamente."
+
+        private val CHALLENGE_TITLES = listOf("Just a moment", "Um momento")
+
+        /** The hard block page: `Attention Required! | Cloudflare` plus `Sorry, you have been blocked`. */
+        fun isCloudflareWafBlock(document: Document): Boolean {
+            val title = document.title()
+            if (title.contains("Attention Required", ignoreCase = true)) return true
+            if (document.selectFirst("#cf-error-details, .cf-error-details") != null) return true
+            val body = document.body()?.text().orEmpty()
+            return body.contains("Sorry, you have been blocked", ignoreCase = true) ||
+                body.contains("error code: 1020", ignoreCase = true)
+        }
+
+        fun isCloudflareChallenge(document: Document): Boolean {
+            val title = document.title()
+            if (CHALLENGE_TITLES.any { title.contains(it, ignoreCase = true) }) return true
+            if (document.selectFirst("form#challenge-form, #cf-chl-widget, #challenge-running, script[src*=challenge-platform]") != null) {
+                return true
+            }
+            return document.select("script").any { it.data().contains("cf_chl_opt") }
+        }
+
         private val VNODE_KEY_REGEX = """(?:var|let|const)\s+__k\s*=\s*["']([^"']+)["']""".toRegex()
         private val KEY_REGEX = """(?:var|let|const)\s+_+k\s*=\s*["']([^"']+)["']""".toRegex()
 

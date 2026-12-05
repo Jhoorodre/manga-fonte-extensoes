@@ -173,15 +173,57 @@ class PortalYaoiTest {
         assertEquals("Capítulo 101", chapters[1].second)
     }
 
+    // The previous version read a file under ~/.gemini and returned silently when it was missing, so it
+    // proved nothing on any other machine. This fixture is generated from the documented transform and
+    // pushed through the real parser.
     @Test
-    fun test8_parseRealChapter62() {
-        val file = java.io.File("/home/awerkori/.gemini/antigravity-cli/brain/bdc41adb-0e61-48bd-bbce-32993f2d158e/.system_generated/steps/6930/content.md")
-        if (!file.exists()) return
-        val doc = Jsoup.parse(file, "UTF-8", "https://portalyaoi.com/manga/2020/capitulo-62/")
+    fun test8_parsesFullChapterWithTwelveProtectedPages() {
+        val key = PortalYaoi.DEFAULT_VNODE_KEY
+        val urls = (1..12).map {
+            "https://s3.us-east-005.backblazeb2.com/LERBL.COM/WP-manga/data/manga_6a7885d80cf60/capitulo-62/%03d.jpeg".format(it)
+        }
+        val imgs = urls.joinToString("") { url ->
+            """<img class="wp-manga-chapter-img" data-py-vnode="${encodePyVnode(url, key)}">"""
+        }
+        val doc = Jsoup.parse(
+            """<div class="reading-content">$imgs</div>""",
+            "https://portalyaoi.com/manga/2020/capitulo-62/",
+        )
         val pages = PortalYaoi.parsePagesFromDocument(doc)
         assertEquals(12, pages.size)
-        assertEquals("https://s3.us-east-005.backblazeb2.com/LERBL.COM/WP-manga/data/manga_6a7885d80cf60/capitulo-62/001.jpeg", pages[0].imageUrl)
-        assertEquals("https://s3.us-east-005.backblazeb2.com/LERBL.COM/WP-manga/data/manga_6a7885d80cf60/capitulo-62/012.jpeg", pages[11].imageUrl)
+        assertEquals(urls.first(), pages.first().imageUrl)
+        assertEquals(urls.last(), pages.last().imageUrl)
+    }
+
+    /** Inverse of [PortalYaoi.decodePyVnode], used to build a hermetic fixture. */
+    private fun encodePyVnode(url: String, key: String): String {
+        val hex = buildString {
+            url.toByteArray(Charsets.UTF_8).forEachIndexed { i, byte ->
+                val value = (((byte.toInt() and 0xFF) + 17) % 256) xor (key[i % key.length].code)
+                append("%02x".format(value))
+            }
+        }
+        return hex.reversed()
+    }
+
+    @Test
+    fun test13_cloudflareChallengeIsDetectedInsteadOfAnEmptyCatalog() {
+        val doc = Jsoup.parse(
+            """<html><head><title>Um momento…</title></head><body>
+            |<script>window._cf_chl_opt={cvId:"3"};</script></body></html>""".trimMargin(),
+            "https://portalyaoi.com/?post_type=wp-manga",
+        )
+        assertTrue(PortalYaoi.isCloudflareChallenge(doc))
+    }
+
+    @Test
+    fun test14_ordinaryPagesAreNotMistakenForAChallenge() {
+        val doc = Jsoup.parse(
+            """<html><head><title>Portal Yaoi</title></head><body>
+            |<div class="page-item-detail">capítulo</div></body></html>""".trimMargin(),
+            "https://portalyaoi.com/?post_type=wp-manga",
+        )
+        assertTrue(!PortalYaoi.isCloudflareChallenge(doc))
     }
 
     @Test
@@ -267,5 +309,33 @@ class PortalYaoiTest {
         val doc = Jsoup.parse("<html><body><div>No script here</div></body></html>")
         val key = PortalYaoi.extractVnodeKey(doc)
         assertEquals(PortalYaoi.DEFAULT_VNODE_KEY, key)
+    }
+
+    @Test
+    fun test15_originRulesCoverTheSiteAndItsSubdomains() {
+        assertEquals(
+            setOf("https://portalyaoi.com", "https://*.portalyaoi.com"),
+            WebViewOriginHeader.originRulesFor("https://portalyaoi.com/manga/alpha-trauma/"),
+        )
+        assertTrue(WebViewOriginHeader.originRulesFor("").isEmpty())
+        assertTrue(WebViewOriginHeader.originRulesFor("ftp://portalyaoi.com").isEmpty())
+    }
+
+    @Test
+    fun test16_firewallBlockIsNotReportedAsASolvableChallenge() {
+        // Captured from the site: the WAF answers the injected X-Requested-With header with this page.
+        val html = """
+            <html>
+            <head><title>Attention Required! | Cloudflare</title></head>
+            <body>
+                <h1>Sorry, you have been blocked</h1>
+                <div id="cf-error-details">You are unable to access portalyaoi.com</div>
+            </body>
+            </html>
+        """.trimIndent()
+        val doc = Jsoup.parse(html, "https://portalyaoi.com/")
+
+        assertTrue(PortalYaoi.isCloudflareWafBlock(doc))
+        assertTrue(!PortalYaoi.isCloudflareChallenge(doc))
     }
 }
