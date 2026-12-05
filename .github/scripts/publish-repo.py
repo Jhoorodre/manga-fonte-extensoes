@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 import index_pb2
-from github_utils import REPO_NAME, run_gh
+from github_utils import REPO_NAME, load_protected_units, run_gh
 from google.protobuf import json_format
 from legacy_index import update_legacy_index
 
@@ -89,11 +89,12 @@ def load_locked_deferred_packages(remote_exts: dict[str, index_pb2.Extension]) -
     if not isinstance(themes, dict):
         return set()
     locked: set[str] = set()
+    protected = load_protected_units()
     for entry in themes.values():
         if not isinstance(entry, dict):
             continue
         for unit in entry.get("units", []):
-            if isinstance(unit, str) and unit.startswith("src/"):
+            if isinstance(unit, str) and unit.startswith("src/") and unit not in protected:
                 mod = unit.removeprefix("src/").replace("/", ".")
                 locked.update(resolve_module_to_packages(mod, remote_exts))
     return locked

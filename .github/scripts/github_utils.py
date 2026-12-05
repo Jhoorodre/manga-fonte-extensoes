@@ -1,9 +1,22 @@
 import subprocess
 import time
+from pathlib import Path
 
 REPO_NAME = "ProjectNox-org/manga-extensoes"
 RETRY_ATTEMPTS = 4
 RETRY_BASE_DELAY = 60
+
+
+def load_protected_units() -> set[str]:
+    """Nox-owned units whose divergence from upstream is expected, so deferrals must not lock them."""
+    protected_file = Path(".github/nox-protected.txt")
+    if not protected_file.is_file():
+        return set()
+    return {
+        line.strip()
+        for line in protected_file.read_text("utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
 
 
 def run_gh(*args: str, success_errors: tuple[str, ...] = ()) -> str:
