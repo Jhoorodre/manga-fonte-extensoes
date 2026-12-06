@@ -6,7 +6,7 @@ plugins {
 
 keiyoushi {
     name = "BookWalker"
-    versionCode = 3
+    versionCode = 4
     contentWarning = ContentWarning.MIXED
     libVersion = "1.6"
 
@@ -14,6 +14,10 @@ keiyoushi {
         lang = "en"
         baseUrl = "https://bookwalker.com"
         id = 2744810059574599668L
+    }
+
+    deeplink {
+        path("/series/..*")
     }
 }
 
